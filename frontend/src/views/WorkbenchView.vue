@@ -9,6 +9,10 @@
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
+        <button v-if="meta.key === 'shipment' || meta.key === 'rejection_handover'"
+          class="btn" data-testid="open-handover" type="button" @click="openHandover">
+          拒收交接回查
+        </button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">
           导出{{ meta.name }}清单
         </button>
@@ -73,9 +77,9 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <label v-for="field in createFormFields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="createRequired.includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -84,6 +88,59 @@
           </button>
         </div>
       </form>
+    </div>
+
+    <div v-if="showAction" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitAction">
+        <h3>{{ pendingAction }} · 箱 {{ activeRow?.箱号 ?? activeRow?.id }}</h3>
+        <p v-if="actionHint" class="page-desc">{{ actionHint }}</p>
+        <label v-for="field in actionFields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="actionValues[field]" :data-testid="`action-input-${field}`" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showAction = false">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit" :disabled="acting">
+            {{ acting ? '提交中…' : '确认执行' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="showHandover" class="modal-backdrop" data-testid="handover-modal">
+      <div class="modal">
+        <h3>拒收交接回查</h3>
+        <form class="filter-bar" @submit.prevent="loadHandover">
+          <label class="filter-item">
+            <span>{{ meta.key === 'shipment' ? '发运单' : '交接单号' }}</span>
+            <input v-model="handoverQuery" data-testid="handover-query" :placeholder="meta.key === 'shipment' ? '如 SHIP-003（填登记编号或行号）' : '如 JB-2026-1205-01'" />
+          </label>
+          <button class="btn" data-testid="handover-load" type="submit">回查</button>
+        </form>
+        <p v-if="handoverError" class="error-text">{{ handoverError }}</p>
+        <dl v-if="handoverView" class="dag-detail" data-testid="handover-result">
+          <template v-if="'交接单号' in handoverView">
+            <dt>交接单号</dt><dd>{{ handoverView.交接单号 }} · 共 {{ handoverView.箱数 }} 箱</dd>
+            <dt>已拒收箱</dt><dd>{{ listText(handoverView.已拒收箱号) }}</dd>
+            <dt>已实际收回</dt><dd>{{ listText(handoverView.已实际收回箱号) }}</dd>
+            <dt>仍在车上</dt><dd>{{ listText(handoverView.仍在车箱号) }}</dd>
+            <dt>待仓库回执</dt><dd>{{ listText(handoverView.待仓库回执箱号) }}</dd>
+            <dt>已进待验</dt><dd>{{ listText(handoverView.已进待验箱号) }}</dd>
+            <dt>可继续交付</dt><dd>{{ listText(handoverView.可继续交付箱号) }}</dd>
+            <dt>须先撤回交仓</dt><dd>{{ listText(handoverView.须先撤回交仓箱号) }}</dd>
+          </template>
+          <template v-else>
+            <dt>发运单</dt><dd>{{ handoverView.发运单 }} · 处置状态：{{ handoverView.处置状态 }}</dd>
+            <dt>拒收箱数</dt><dd>{{ handoverView.拒收箱数 }}（在车 {{ handoverView.在车箱数 }}，已收回 {{ handoverView.已收回箱数 }}）</dd>
+            <dt>待仓库回执</dt><dd>{{ listText(handoverView.待仓库回执箱号) }}</dd>
+            <dt>可继续交付</dt><dd>{{ listText(handoverView.可继续交付箱号) }}</dd>
+            <dt>须先撤回交仓</dt><dd>{{ listText(handoverView.须先撤回交仓箱号) }}</dd>
+          </template>
+        </dl>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showHandover = false">关闭</button>
+        </div>
+      </div>
     </div>
 
     <footer class="page-foot">
@@ -99,11 +156,13 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  handoverDetail,
   listEntries,
   moduleMeta,
   runAction as applyAction,
+  shipmentHandover,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, HandoverDetail, ShipmentHandover } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,12 +174,42 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const createFormFields = meta.createFields ?? meta.fields
+const createRequired = createFormFields.slice(0, 3)
+
+const showAction = ref(false)
+const acting = ref(false)
+const activeRow = ref<EntryRow | null>(null)
+const pendingAction = ref('')
+const actionValues = ref<Record<string, string>>({})
+const actionFields = computed(() =>
+  pendingAction.value ? (meta.actionValues?.[pendingAction.value] ?? []) : [],
+)
+const actionHint = computed(() => {
+  if (!pendingAction.value || !activeRow.value) return ''
+  if (pendingAction.value === '提交拒收回执') return '只回执本箱：同车其他箱和早先签领不受影响'
+  if (pendingAction.value === '仓库回执') return '仓库只在原拒收单接这一箱，待验区只生成一份库存'
+  if (pendingAction.value === '撤回交仓') return '撤回待回仓凭据后，仍可继续交付的箱才可按新址出车'
+  if (pendingAction.value === '确认签领') return '已卸待回执或已进待验的箱不能凭新址签领'
+  return ''
+})
+
+const showHandover = ref(false)
+const handoverQuery = ref('')
+const handoverError = ref('')
+const handoverView = ref<HandoverDetail | ShipmentHandover | null>(null)
+
+const statConfirmedStatus = meta.statuses.includes('已确认')
+  ? '已确认'
+  : meta.statuses.includes('已回仓')
+    ? '已回仓'
+    : meta.statuses[meta.statuses.length - 1]
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
   {
     label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
+    value: rows.value.filter((row) => row.status === statConfirmedStatus).length,
   },
 ])
 const statusSummary = computed(() =>
@@ -145,7 +234,7 @@ async function exportRows() {
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(createFormFields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -167,12 +256,72 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  const fields = meta.actionValues?.[action] ?? []
+  if (fields.length) {
+    activeRow.value = row
+    pendingAction.value = action
+    actionValues.value = Object.fromEntries(fields.map((field) => [field, '']))
+    showAction.value = true
+    return
+  }
+  await performAction(action, row, {})
+}
+
+async function submitAction() {
+  if (!activeRow.value) return
+  await performAction(pendingAction.value, activeRow.value, actionValues.value)
+}
+
+async function performAction(action: string, row: EntryRow, values: Record<string, string>) {
+  acting.value = true
+  errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, values)
     if (!result.ok) throw new Error(result.message)
+    showAction.value = false
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  } finally {
+    acting.value = false
+  }
+}
+
+function openHandover() {
+  handoverQuery.value = ''
+  handoverView.value = null
+  handoverError.value = ''
+  showHandover.value = true
+}
+
+function listText(items: string[] | undefined) {
+  return items && items.length ? items.join('、') : '无'
+}
+
+async function loadHandover() {
+  handoverError.value = ''
+  handoverView.value = null
+  const query = handoverQuery.value.trim()
+  if (!query) {
+    handoverError.value = '请填写交接单号或发运单'
+    return
+  }
+  try {
+    if (meta.key === 'shipment') {
+      const numeric = Number(query)
+      const shipment = Number.isInteger(numeric)
+        ? { id: numeric }
+        : rows.value.find((row) => String(row.登记编号) === query)
+      if (!shipment || !Number(shipment.id)) {
+        handoverError.value = `当前列表没有发运单 ${query}，请先查询后再回查`
+        return
+      }
+      handoverView.value = await shipmentHandover(Number(shipment.id))
+    } else {
+      handoverView.value = await handoverDetail(query)
+    }
+  } catch (error) {
+    handoverError.value = error instanceof Error ? error.message : '回查失败'
   }
 }
 

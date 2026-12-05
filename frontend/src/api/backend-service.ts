@@ -1,6 +1,14 @@
 import { fetchJson, postJson } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult, CrossModuleResult } from '@/data/types'
+import type {
+  ActionResult,
+  CrossModuleResult,
+  EntryRow,
+  HandoverDetail,
+  OverviewResult,
+  PageResult,
+  ShipmentHandover,
+} from '@/data/types'
 
 export { moduleMeta }
 
@@ -32,8 +40,21 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  values: Record<string, string> = {},
 ): Promise<ActionResult> {
-  return await postJson(`/api/${key}/${id}/actions`, { action })
+  return await postJson(`/api/${key}/${id}/actions`, { action, values })
+}
+
+/** 按交接单号回查：拒收、实际收回、仍在车、待仓库回执的箱。 */
+export async function handoverDetail(handoverNo: string): Promise<HandoverDetail> {
+  return await fetchJson(
+    `/api/rejection_handover/handover/${encodeURIComponent(handoverNo)}`,
+  )
+}
+
+/** 按发运单回查本车拒收处置：可继续出车或须先撤回交仓的箱。 */
+export async function shipmentHandover(id: number): Promise<ShipmentHandover> {
+  return await fetchJson(`/api/shipment/${id}/handover`)
 }
 
 export async function downloadEntries(
@@ -96,8 +117,11 @@ export async function traceEntryChain(
 
 /** 全链路完整性校验：检查所有三条业务链路的跨模块引用是否都有效 */
 export async function checkChains(): Promise<{
-  [variety: string]: { entries: number; errors: string[]; status: string }
-  _summary: { total_chains: number; total_errors: number; all_valid: boolean }
+  [variety: string]: { entries: number; errors: string[]; status: string } | {
+    total_chains: number
+    total_errors: number
+    all_valid: boolean
+  }
 }> {
   return await fetchJson('/api/chains/check')
 }

@@ -29,7 +29,8 @@ class WarehouseService(BaseModuleService):
                 errors.append(f"检测报告 {qual_id} 状态为 {qual.get('status')}，需先确认检测结果")
         return errors
 
-    def _validate_action(self, entry: dict[str, Any], action: str) -> str | None:
+    def _validate_action(self, entry: dict[str, Any], action: str,
+                         payload: dict[str, Any] | None = None) -> str | None:
         if action in ("登记入库", "提交确认"):
             qual_id = entry.get("关联检测报告")
             if qual_id:

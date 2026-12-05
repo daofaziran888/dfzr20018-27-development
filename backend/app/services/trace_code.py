@@ -36,7 +36,8 @@ class TraceCodeService(BaseModuleService):
                 errors.append(f"检测报告 {qual_id} 状态为 {qual.get('status')}，需先确认检测")
         return errors
 
-    def _validate_action(self, entry: dict[str, Any], action: str) -> str | None:
+    def _validate_action(self, entry: dict[str, Any], action: str,
+                         payload: dict[str, Any] | None = None) -> str | None:
         if action in ("生成溯源码", "提交确认"):
             warehouse_id = entry.get("关联仓储批次")
             if warehouse_id:

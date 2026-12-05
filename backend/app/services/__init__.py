@@ -17,6 +17,7 @@ from app.services.trace_code import TraceCodeService
 from app.services.certification import CertificationService
 from app.services.purchase import PurchaseService
 from app.services.shipment import ShipmentService
+from app.services.rejection_handover import RejectionHandoverService
 from app.services.return_order import ReturnOrderService
 from app.services.price_trend import PriceTrendService
 from app.services.annual_output import AnnualOutputService
@@ -37,6 +38,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "certification": CertificationService(),
     "purchase": PurchaseService(),
     "shipment": ShipmentService(),
+    "rejection_handover": RejectionHandoverService(),
     "return_order": ReturnOrderService(),
     "price_trend": PriceTrendService(),
     "annual_output": AnnualOutputService(),

@@ -30,7 +30,8 @@ class HarvestService(BaseModuleService):
                 errors.append(f"地块 {plot_id} 状态为 {plot.get('status')}，需先确认地块")
         return errors
 
-    def _validate_action(self, entry: dict[str, Any], action: str) -> str | None:
+    def _validate_action(self, entry: dict[str, Any], action: str,
+                         payload: dict[str, Any] | None = None) -> str | None:
         if action in ("登记采收", "提交确认"):
             plot_id = entry.get("关联地块")
             if plot_id:

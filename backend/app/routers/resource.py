@@ -78,39 +78,24 @@ def export_entries(
     )
 
 
-@router.get("/{module}/{entry_id}", response_model=dict)
-def get_entry(module: str, entry_id: int) -> dict[str, Any]:
-    service = require_service(module)
-    entry = service.get_entry(entry_id)
-    if entry is None:
-        raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
-    return entry
+@router.get("/rejection_handover/handover/{handover_no}")
+def handover_detail(handover_no: str) -> dict[str, Any]:
+    """按交接单号回查：哪些箱已拒收/已实际收回/仍在车上/待仓库回执。"""
+    service = require_service("rejection_handover")
+    detail = service.handover_detail(handover_no)
+    if not detail["箱数"]:
+        raise HTTPException(status_code=404, detail=f"拒收交接单 {handover_no} 不存在")
+    return detail
 
 
-@router.get("/cross/{source_module}/{source_id}/{target_module}")
-def cross_module_query(
-    source_module: str,
-    source_id: int,
-    target_module: str,
-    link_field: str = Query(default="关联地块"),
-) -> dict[str, Any]:
-    """跨模块关联查询：查询 target_module 中引用 source_module 中 source_id 的记录。
-
-    例如: GET /api/cross/plot/1/harvest?link_field=关联地块
-    返回地块 1 关联的所有采收记录。
-    """
-    target_service = service_for(target_module)
-    if target_service is None:
-        raise HTTPException(status_code=404, detail=f"未知目标模块：{target_module}")
-    items = store.query_cross_module(source_module, source_id, target_module, link_field)
-    source_entry = store.find(source_module, source_id)
-    return {
-        "source": {"module": source_module, "id": source_id, "entry": source_entry},
-        "target_module": target_module,
-        "link_field": link_field,
-        "items": items,
-        "count": len(items),
-    }
+@router.get("/shipment/{entry_id}/handover")
+def shipment_handover(entry_id: int) -> dict[str, Any]:
+    """按发运单回查本车拒收处置：可继续出车或须先撤回交仓的箱。"""
+    shipment = store.find("shipment", entry_id)
+    if shipment is None:
+        raise HTTPException(status_code=404, detail=f"发运单 {entry_id} 不存在或已归档")
+    service = require_service("shipment")
+    return service.handover_summary(str(shipment.get("登记编号") or entry_id))
 
 
 @router.get("/refs/{module}")
@@ -152,17 +137,32 @@ def check_chains() -> dict[str, Any]:
     return check_all_chains()
 
 
+@router.get("/{module}/{entry_id}", response_model=dict)
+def get_entry(module: str, entry_id: int) -> dict[str, Any]:
+    service = require_service(module)
+    entry = service.get_entry(entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
+    return entry
+
+
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
-    if missing:
-        return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
+    entry, errors = service.create_entry(payload.values)
+    if errors:
+        # 必填项缺失是字段名，其余是跨模块/业务校验的具体原因，分别提示。
+        if all(error in service.REQUIRED_FIELDS for error in errors):
+            message = f"缺少必填字段：{'、'.join(errors)}"
+        else:
+            message = "；".join(errors)
+        return ActionResult(ok=False, message=message)
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(
+        entry_id, payload.action.strip(), dict(payload.values))
     return ActionResult(ok=entry is not None, message=message, entry=entry)

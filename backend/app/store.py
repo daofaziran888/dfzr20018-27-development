@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any
 
 from app.seed import SEED_ROWS
@@ -27,9 +28,64 @@ _CROSS_REFS: dict[str, dict[str, str]] = {
     "trace_code": {"关联仓储批次": "warehouse", "关联检测报告": "quality_test"},
     "purchase": {"关联仓储批次": "warehouse"},
     "shipment": {"关联订单": "purchase", "关联仓储批次": "warehouse"},
-    "return_order": {"关联发运单": "shipment", "关联订单": "purchase"},
+    "return_order": {
+        "关联发运单": "shipment",
+        "关联订单": "purchase",
+        "关联拒收交接单": "rejection_handover",
+    },
+    "rejection_handover": {"关联发运单": "shipment"},
     "annual_output": {"关联采收批次": "harvest", "关联地块": "plot"},
 }
+
+
+_WRITE_LOCK = threading.RLock()
+
+
+class _MultiEdit:
+    """Context manager holding one snapshot per touched module for a write."""
+
+    def __init__(self, store: "Store", modules: tuple[str, ...]):
+        self.store = store
+        self.modules = modules
+        self.db = None
+        self.records: dict[str, list[dict[str, Any]]] = {}
+        self._token = None
+
+    def __enter__(self):
+        _WRITE_LOCK.acquire()
+        try:
+            db = self.store.connect()
+            db.execute("BEGIN IMMEDIATE")
+            self.db = db
+            for module in self.modules:
+                self.records[module] = self.store.read(db, module)
+            self._token = store.active.set(self)
+            return self
+        except Exception:
+            _WRITE_LOCK.release()
+            raise
+        return self
+
+    def __iter__(self):
+        for module in self.modules:
+            yield module, self.records[module]
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                for module in self.modules:
+                    self.db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(self.records[module], ensure_ascii=False), module),
+                    )
+                self.db.commit()
+            else:
+                self.db.rollback()
+        finally:
+            store.active.reset(self._token)
+            self.db.close()
+            _WRITE_LOCK.release()
+        return False
 
 
 class Store:
@@ -52,23 +108,17 @@ class Store:
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
 
-    @contextmanager
-    def edit(self, module):
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
-            try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
-            finally:
-                self.active.reset(token)
+    def edit(self, *modules):
+        """Open one write transaction over several modules.
 
-    @staticmethod
-    def read(db, module):
+        A handover confirmation has to move boxes out of a shipment and into
+        the inspection area in the same transaction; letting each module write
+        independently would leave a window where a box is both shipped and
+        received.
+        """
+        return _MultiEdit(self, tuple(modules))
+
+    def read(self, db, module):
         row = db.execute(
             "SELECT records FROM modules WHERE name=?", (module,)
         ).fetchone()
@@ -80,8 +130,10 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            for current, records in active:
+                if module == current:
+                    return records
+            return self.read(active.db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

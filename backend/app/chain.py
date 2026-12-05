@@ -26,11 +26,19 @@ _DEPENDENCY_CHAIN: dict[str, list[str]] = {
     "trace_code": ["warehouse", "quality_test", "harvest", "processing"],
     "purchase": ["warehouse", "quality_test"],
     "shipment": ["purchase", "warehouse"],
-    "return_order": ["shipment", "purchase", "warehouse"],
+    "rejection_handover": ["shipment"],
+    "return_order": ["shipment", "purchase", "warehouse", "rejection_handover"],
     "annual_output": ["harvest", "plot"],
     "price_trend": [],
     "certification": [],
     "seed_source": [],
+}
+
+# 拒收交接单有自己的作业状态，不能要求它先变成“已确认”才能被退货单引用。
+_ACCEPTED_UPSTREAM_STATUSES: dict[str, set[str]] = {
+    "rejection_handover": {
+        "待回仓", "已卸待回执", "待验", "可继续交付", "已签领", "已回仓",
+    },
 }
 
 
@@ -57,12 +65,13 @@ def _check_upstream_module(module: str, entry: dict[str, Any],
             continue
         checked.add(target_module)
         target = store.find_by_field(target_module, "登记编号", str(ref_value))
-        if target and target.get("status") != "已确认":
-            errors.append(
-                f"上游模块 {target_module} 中 {ref_value} 状态为 {target.get('status')}，"
-                f"需先确认该记录"
-            )
         if target:
+            accepted = _ACCEPTED_UPSTREAM_STATUSES.get(target_module, {"已确认"})
+            if target.get("status") not in accepted:
+                errors.append(
+                    f"上游模块 {target_module} 中 {ref_value} 状态为 {target.get('status')}，"
+                    f"需先确认该记录"
+                )
             _check_upstream_module(target_module, target, errors, checked)
 
 

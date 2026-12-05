@@ -34,7 +34,8 @@ class QualityTestService(BaseModuleService):
                 errors.append(f"加工批次 {process_id} 不存在")
         return errors
 
-    def _validate_action(self, entry: dict[str, Any], action: str) -> str | None:
+    def _validate_action(self, entry: dict[str, Any], action: str,
+                         payload: dict[str, Any] | None = None) -> str | None:
         if action in ("提交检测", "提交确认"):
             harvest_id = entry.get("关联采收批次")
             if harvest_id:

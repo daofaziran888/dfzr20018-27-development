@@ -1,6 +1,7 @@
 """模块服务基类：共享查询、登记、动作和统计骨架，业务差异留在各模块文件。
 
-支持跨模块引用校验 CROSS_REF_VALIDATE 钩子，子类可重写 _validate_entry 添加业务规则。
+动作可以在一次事务里连带更新别的模块（TOUCH_MODULES），
+用于拒收交接这类必须同时改发运箱和仓储待验记录的业务。
 """
 from __future__ import annotations
 
@@ -18,6 +19,9 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    EXTRA_FIELDS: list[str] = []  # 可登记但不进入列表展示的关联字段
+    TOUCH_MODULES: tuple[str, ...] = ()  # 动作会一并写入的其他模块
+    CASCADE_CHECK = True  # 拒收交接登记的是现场事实，不因上游单据未确认而拒收
     CROSS_REF_FIELDS: list[str] = []  # Fields whose values should be validated as cross-refs
 
     def list_entries(
@@ -71,16 +75,17 @@ class BaseModuleService:
             return None, biz_errors
 
         # Cascade integrity check (upstream status validation)
-        from app.chain import validate_cascade
-        cascade_errors = validate_cascade(self.MODULE, values)
-        if cascade_errors:
-            return None, [f"上游依赖校验失败: {'; '.join(cascade_errors)}"]
+        if self.CASCADE_CHECK:
+            from app.chain import validate_cascade
+            cascade_errors = validate_cascade(self.MODULE, values)
+            if cascade_errors:
+                return None, [f"上游依赖校验失败: {'; '.join(cascade_errors)}"]
 
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
-        # Save cross-reference fields that are not in LIST_FIELDS
-        for field, target_module in store.get_cross_ref_targets(self.MODULE).items():
+        # Save cross-reference and extra fields that are not in LIST_FIELDS
+        for field in [*store.get_cross_ref_targets(self.MODULE), *self.EXTRA_FIELDS]:
             if field not in entry and field in values:
                 entry[field] = values[field]
         entry["status"] = self.STATUS_ORDER[0]
@@ -93,11 +98,13 @@ class BaseModuleService:
         """Hook for domain-specific business validation. Override in subclasses."""
         return []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+    def run_action(self, entry_id: int, action: str,
+                   payload: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
+        with store.edit(self.MODULE, *self.TOUCH_MODULES):
+            return self._run_action(entry_id, action, payload or {})
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(self, entry_id: int, action: str,
+                    payload: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
@@ -106,7 +113,7 @@ class BaseModuleService:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
 
         # Business validation for action transitions
-        action_error = self._validate_action(entry, action)
+        action_error = self._validate_action(entry, action, payload or {})
         if action_error:
             return None, action_error
 
@@ -118,12 +125,21 @@ class BaseModuleService:
             if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
                    for row in store.rows(hold['source'])):
                 return None, hold['message']
-        entry["status"] = target
-        entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
-        entry["abnormal"] = action in self.NEGATIVE_ACTIONS
-        return entry, f"{self.ENTITY}已{action}"
+        # 空字符串表示只登记字段、不推进状态（如改址申请/核准）。
+        if target:
+            entry["status"] = target
+            entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
+            entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+        custom = self._apply_effects(entry, action, payload or {}, target)
+        return entry, custom or f"{self.ENTITY}已{action}"
 
-    def _validate_action(self, entry: dict[str, Any], action: str) -> str | None:
+    def _apply_effects(self, entry: dict[str, Any], action: str,
+                       payload: dict[str, Any], target: str) -> str | None:
+        """Hook for writing extra fields or other modules inside the same transaction."""
+        return None
+
+    def _validate_action(self, entry: dict[str, Any], action: str,
+                         payload: dict[str, Any] | None = None) -> str | None:
         """Hook for validating action transitions. Override in subclasses."""
         return None
 

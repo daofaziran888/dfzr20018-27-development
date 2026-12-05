@@ -11,7 +11,7 @@
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/data/modules.ts              18个业务模块配置
+│   ├── src/data/modules.ts              19个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
@@ -64,7 +64,8 @@ npm run dev
 | 溯源码 | `trace_code` | 溯源码 | 溯源码号、关联批次、生成日期 |
 | 认证管理 | `certification` | 认证档案 | 认证类型、认证机构、发证日期 |
 | 采购订单 | `purchase` | 订单 | 采购商、药材品种、订购数量 |
-| 出库发运 | `shipment` | 发运单 | 发运批次、承运单位、发运日期 |
+| 出库发运 | `shipment` | 发运单 | 发运批次、承运单位、发运日期、收货地址 |
+| 拒收交接 | `rejection_handover` | 拒收交接单 | 交接单号、箱号、拒收回执、回仓凭据、实际收回、在车、仓库回执 |
 | 退货处理 | `return_order` | 退货单 | 退货原因、退货数量、申请日期 |
 | 行情监测 | `price_trend` | 行情数据 | 药材品种、市场报价、报价日期 |
 | 产量年报 | `annual_output` | 年报统计 | 统计年度、总产量公斤、平均亩产 |
@@ -75,3 +76,7 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+- 拒收交接按“箱”登记：`POST /api/rejection_handover` 建箱，动作走 `POST /api/rejection_handover/{id}/actions`
+  （`提交拒收回执`→`报卸车`→`仓库回执` 进待验；`申请改址`/`核准改址`+`撤回交仓` 后才能 `确认签领`）。
+- 回查入口：`GET /api/rejection_handover/handover/{交接单号}` 与 `GET /api/shipment/{id}/handover`；
+  退货单登记时传 `关联拒收交接单`，发起退货时自动复核运回/在车箱数。
